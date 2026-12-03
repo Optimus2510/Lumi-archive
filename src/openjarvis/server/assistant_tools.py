@@ -44,12 +44,11 @@ logger = logging.getLogger(__name__)
 # httpx logs every request URL at INFO; Telegram URLs contain the bot token.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-LOCAL_URL = os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
-VISION_MODEL = os.environ.get("JARVIS_VISION_MODEL", "qwen3.5:2b")
+from openjarvis.lumi_local import HOST as LOCAL_URL, MODEL as VISION_MODEL, context_length
 # Loading the model takes ~17-50 s; kept loaded it answers in ~5 s. It holds
 # ~2.7 GB of the GPU's 4 GB while loaded. ponytail: "-1" (always loaded) by
-# default; set JARVIS_VISION_KEEP=30m to free the GPU for games after 30 idle minutes.
-VISION_KEEP: Any = os.environ.get("JARVIS_VISION_KEEP", "-1")
+# previously; use a 10-minute idle timeout by default to release GPU resources.
+VISION_KEEP: Any = os.environ.get("JARVIS_VISION_KEEP", "10m")
 VISION_KEEP = int(VISION_KEEP) if VISION_KEEP.lstrip("-").isdigit() else VISION_KEEP  # Ollama wants -1 as a number
 
 
@@ -76,7 +75,7 @@ TOOLS = [
         "'start' is local 'YYYY-MM-DD HH:MM'.", {"title": _S, "start": _S, "minutes": _I}, ["title", "start"]),
     _fn("morning_brief", "Everything for a morning brief: weather, unread mail, today's calendar, reminders and top news.",
         {"city": {"type": "string", "description": "User's home city if known from memory"}}),
-    _fn("read_screen", "Look at the user's screen (local vision model, private) and answer a question about it.",
+    _fn("read_screen", "Capture a temporary screenshot of the user's screen and describe it (local vision model, private).",
         {"question": _S}),
     _fn("media_control", "Control music/video and volume: play_pause, next, previous, stop, mute, volume_up, "
         "volume_down, or set_volume with level 0-100.", {"action": _S, "level": _I}, ["action"]),
@@ -207,8 +206,8 @@ def _scheduler() -> None:
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
     try:
-        httpx.post(f"{LOCAL_URL}/api/generate", json={"model": VISION_MODEL, "keep_alive": VISION_KEEP,
-                   "options": {"num_ctx": 8192, "num_gpu": int(os.environ.get("JARVIS_NUM_GPU", "999"))}},
+        httpx.post(f"{LOCAL_URL}/api/generate", trust_env=False, json={"model": VISION_MODEL, "keep_alive": VISION_KEEP,
+                   "options": {"num_ctx": context_length()}},
                    timeout=180)
     except Exception as exc:
         logger.warning("Couldn't preload %s: %s", VISION_MODEL, exc)
@@ -275,9 +274,9 @@ def read_screen(question: str) -> str:
     img.thumbnail((896, 896))
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=70)
-    r = httpx.post(f"{LOCAL_URL}/api/chat", timeout=180, json={
+    r = httpx.post(f"{LOCAL_URL}/api/chat", trust_env=False, timeout=180, json={
         "model": VISION_MODEL, "stream": False, "think": False, "keep_alive": VISION_KEEP,
-        "options": {"num_ctx": 8192, "num_gpu": int(os.environ.get("JARVIS_NUM_GPU", "999"))},
+        "options": {"num_ctx": context_length()},
         "messages": [{"role": "user", "content": (question or "Describe what is on this screen.")
                       + " Answer briefly in plain English.",
                       "images": [base64.b64encode(buf.getvalue()).decode()]}],
@@ -449,7 +448,7 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         return _untrusted("weather, inbox, calendar and news", brief)
 
     if name == "read_screen":
-        if not _asked(said, r"\b(screen|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b"):
+        if not _asked(said, r"\b(screen|screenshot|display|monitor|window|looking at|on my (pc|laptop|computer)|dekh|see this|what('s| is) this)\b"):
             return "Only look at the screen when the user asks about their screen."
         # The local model's answer goes straight to the user; the cloud model never sees it.
         return {"final": read_screen(str(args.get("question", ""))) or "I couldn't make out the screen."}

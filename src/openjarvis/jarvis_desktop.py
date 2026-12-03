@@ -77,7 +77,7 @@ def save_settings(s: dict) -> None:
 
 def load_env() -> None:
     """Same environment as 'Start Jarvis.cmd' (keys stay in memory, never logged)."""
-    for k, v in {"OMNIROUTE_SERVER_HOST": "127.0.0.1", "JARVIS_NUM_CTX": "8192", "JARVIS_NUM_GPU": "999",
+    for k, v in {"JARVIS_NUM_CTX": "8192",
                  "UV_NO_SYNC": "1"}.items():
         os.environ.setdefault(k, v)
     os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
@@ -107,19 +107,14 @@ _CHILDREN: list[subprocess.Popen] = []
 
 
 def ensure_services() -> None:
-    """Start OmniRoute and the Jarvis server (hidden) unless already running."""
+    """Start the Jarvis server (hidden); Ollama must already be running."""
     out = open(HOME_DIR / "desktop-services.log", "ab")  # noqa: SIM115 -- lives as long as the children
-    if not _port_open(20128):
-        omni = Path(os.environ.get("APPDATA", "")) / "npm" / "omniroute.cmd"
-        log.info("Starting OmniRoute")
-        _CHILDREN.append(subprocess.Popen([str(omni), "--no-open"], cwd=Path.home(), stdout=out, stderr=out,
-                                          creationflags=NOWIN))
     if not _port_open(8000):
         log.info("Starting Ultron server")
         _CHILDREN.append(subprocess.Popen([str(ROOT / ".venv" / "Scripts" / "jarvis.exe"), "gui", "--no-browser"],
                                           cwd=ROOT, stdout=out, stderr=out, creationflags=NOWIN))
     for _ in range(180):
-        if _port_open(20128) and _port_open(8000):
+        if _port_open(11434) and _port_open(8000):
             return
         time.sleep(1)
     log.warning("Services did not come up in time")

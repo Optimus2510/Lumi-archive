@@ -36,6 +36,9 @@ _HOST_MAP: Dict[str, str | None] = {
 def _make_engine(key: str, config: JarvisConfig) -> InferenceEngine:
     """Instantiate a registered engine with the appropriate config host."""
     cls = EngineRegistry.get(key)
+    if key == "ollama":
+        from openjarvis.lumi_local import HOST
+        return cls(host=HOST)
 
     # LiteLLM cannot enumerate every model supported by every provider.  Its
     # list_models() contract therefore advertises the configured default
@@ -124,7 +127,7 @@ def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
 
     Results are sorted with the config default engine first.
     """
-    _maybe_register_mining_sidecar_engine()
+    # Lumi: no discovery of cloud or remote inference engines.
 
     # Probe engines concurrently: each health() does a blocking network
     # check with its own timeout, so a serial loop costs the SUM of all
@@ -132,7 +135,7 @@ def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
     # threads collapses that to roughly the slowest single probe. The
     # healthy.sort() below normalizes order, so completion order is
     # irrelevant and the result is identical to the serial version (#263).
-    keys = list(EngineRegistry.keys())
+    keys = ["ollama"] if EngineRegistry.contains("ollama") else []
 
     def _probe(key: str) -> Tuple[str, InferenceEngine] | None:
         try:
@@ -197,6 +200,10 @@ def get_engine(
 
     def _usable(engine: InferenceEngine) -> bool:
         return engine.health() and (model is None or engine.can_serve(model))
+
+    engine_key = engine_key or "ollama"
+    if engine_key != "ollama":
+        return None
 
     if engine_key:
         if not EngineRegistry.contains(engine_key):

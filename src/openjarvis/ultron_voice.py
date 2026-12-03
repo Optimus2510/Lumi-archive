@@ -1,21 +1,32 @@
-"""Ultron's voice: a deep Edge neural voice plus a metallic, layered effect.
+"""Ultron's voice: a local Kokoro neural voice plus a metallic, layered effect.
 
 Used by the desktop app, the HUD (/v1/jarvis/speak) and Telegram voice notes.
 ponytail: plain numpy/scipy filters (comb + doubling + ring mod), no DSP library.
-Tune with ULTRON_VOICE / ULTRON_PITCH / ULTRON_FX (0 = clean, 1 = default, 2 = heavy).
+Tune with ULTRON_VOICE / ULTRON_FX (0 = clean, 1 = default, 2 = heavy).
 """
 
 from __future__ import annotations
 
-import asyncio
 import io
 import os
+import threading
 
 import numpy as np
 
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
-PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
-RATE = os.environ.get("ULTRON_RATE", "-6%")
+VOICE = os.environ.get("ULTRON_VOICE", "bm_george")
+_BACKEND = None
+_BACKEND_LOCK = threading.Lock()
+
+
+def local_backend():
+    """One lazy CPU Kokoro backend shared by HUD, CLI and speech API."""
+    global _BACKEND
+    with _BACKEND_LOCK:
+        if _BACKEND is None:
+            from openjarvis.speech.kokoro_tts import KokoroTTSBackend
+
+            _BACKEND = KokoroTTSBackend(device="cpu")
+        return _BACKEND
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
@@ -41,19 +52,21 @@ def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
     return (y / peak * 0.9).astype(np.float32)
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
-    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
-    import edge_tts
+def synth(text: str, voice: str | None = None, *, speed: float = 1.0) -> tuple[np.ndarray, int]:
+    """Generate local speech; keep the original optional metallic effect."""
     import soundfile as sf
 
-    async def grab() -> bytes:
-        buf = b""
-        async for chunk in edge_tts.Communicate(text, voice or VOICE, rate=RATE, pitch=PITCH).stream():
-            if chunk["type"] == "audio":
-                buf += chunk["data"]
-        return buf
-
-    data, sr = sf.read(io.BytesIO(asyncio.run(grab())), dtype="float32")
+    backend = local_backend()
+    selected = voice or VOICE
+    # Old saved Edge voice names are not Kokoro voice IDs.
+    if selected not in backend.available_voices():
+        selected = "bm_george"
+    result = backend.synthesize(text, voice_id=selected, speed=speed, output_format="wav")
+    if not result.audio:
+        raise RuntimeError("Local Kokoro returned empty audio")
+    data, sr = sf.read(io.BytesIO(result.audio), dtype="float32")
+    if not data.size:
+        raise RuntimeError("Local Kokoro returned empty samples")
     return fx(data, sr), sr
 
 

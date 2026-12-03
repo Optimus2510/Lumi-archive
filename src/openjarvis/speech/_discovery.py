@@ -9,13 +9,8 @@ if TYPE_CHECKING:
     from openjarvis.core.config import JarvisConfig
     from openjarvis.speech._stubs import SpeechBackend
 
-# Priority order: local first, then cloud
-DISCOVERY_ORDER = [
-    "faster-whisper",
-    "openai",
-    "deepgram",
-]
-
+# Lumi: never send microphone audio to a cloud transcription service.
+DISCOVERY_ORDER = ["faster-whisper"]
 
 def _create_backend(
     key: str,
@@ -24,7 +19,7 @@ def _create_backend(
     """Try to instantiate a speech backend by registry key."""
     from openjarvis.core.registry import SpeechRegistry
 
-    if not SpeechRegistry.contains(key):
+    if key != "faster-whisper" or not SpeechRegistry.contains(key):
         return None
 
     try:
@@ -61,7 +56,7 @@ def get_speech_backend(config: "JarvisConfig") -> Optional["SpeechBackend"]:
     # Trigger registration of built-in backends
     import openjarvis.speech  # noqa: F401
 
-    backend_key = config.speech.backend
+    backend_key = "faster-whisper"
 
     if backend_key != "auto":
         backend = _create_backend(backend_key, config)

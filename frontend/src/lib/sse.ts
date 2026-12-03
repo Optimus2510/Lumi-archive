@@ -18,7 +18,11 @@ export async function* streamChat(
   const response = await fetch(`${base}/v1/chat/completions`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json', ...timeZoneHeaders() }),
-    body: JSON.stringify(request),
+    body: JSON.stringify({
+      ...request,
+      lumi_desktop_intent: ['127.0.0.1', 'localhost'].includes(window.location.hostname)
+        && new URL(base || '/', window.location.href).origin === window.location.origin,
+    }),
     signal,
   });
 
