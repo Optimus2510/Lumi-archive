@@ -432,63 +432,27 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
 _TEXT_CALL_START = re.compile(r"<(tool_call|function=)")
 
 # -- instant commands ----------------------------------------------------------
-# Simple one-step commands skip the model entirely (~0.1 s instead of ~1-4 s).
-# A local LLM was measured slower than the cloud here (2.6 s vs 0.8 s to first
-# word on a GTX 1650), so plain pattern matching is the fast path. Patterns are
-# anchored to the whole sentence: anything longer or compound goes to the cloud.
-_FILLER = re.compile(r"^\W*((hey|ok|okay)\s+)?(jarvis\W+)?(please\s+|can you\s+|could you\s+)?|\W*(please|jarvis|sir)?\W*$", re.I)
-_N = r"(\d{1,3})\s*(%|percent)?"
-_INSTANT: list[tuple[re.Pattern[str], Any]] = [
-    (re.compile(r"(what('?s| is) the )?time( is it)?( now)?|what time is it( now)?|time kya hai", re.I),
-     lambda m: f"It's {datetime.now():%I:%M %p}.".replace(" 0", " ")),
-    (re.compile(r"what('?s| is) (the )?(date|day)( today)?|what day is (it|today)|today'?s date", re.I),
-     lambda m: f"Today is {datetime.now():%A, %d %B %Y}."),
-    (re.compile(rf"(set )?(the )?volume (to |at )?{_N}", re.I),
-     lambda m: ("media_control", {"action": "set_volume", "level": int(m.group(4))})),
-    (re.compile(r"(turn )?(the )?volume (up|down)|(increase|raise) (the )?volume|(decrease|lower|reduce) (the )?volume", re.I),
-     lambda m: ("media_control", {"action": "volume_down" if re.search(r"down|decrease|lower|reduce", m.group(0), re.I)
-                                  else "volume_up"})),
-    (re.compile(r"(un)?mute( the)?( sound| audio| volume)?", re.I), lambda m: ("media_control", {"action": "mute"})),
-    (re.compile(r"(pause|play|resume)( the)?( music| song| video| media)?", re.I),
-     lambda m: ("media_control", {"action": "play_pause"})),
-    (re.compile(r"(next|skip)( the)?( song| track| video)?|play (the )?next( song| track)?", re.I),
-     lambda m: ("media_control", {"action": "next"})),
-    (re.compile(r"(previous|last)( song| track| video)|play (the )?previous( song| track)?", re.I),
-     lambda m: ("media_control", {"action": "previous"})),
-    (re.compile(rf"(set )?(the )?(screen )?brightness (to |at )?{_N}", re.I),
-     lambda m: ("set_brightness", {"level": int(m.group(5))})),
-    (re.compile(r"lock (my |the )?(pc|computer|laptop|screen|system)", re.I), lambda m: ("lock_pc", {})),
-    (re.compile(r"(what('?s| is) on|describe|read|look at|check) (my |the )?screen( right now| now)?"
-                r"|what am i (looking at|seeing)( right now)?", re.I),
-     lambda m: ("read_screen", {"question": "What is on this screen?"})),
-    (re.compile(r"(open|launch|start) ([a-z][a-z ]{1,30})", re.I), lambda m: ("open_app", {"name": m.group(2).strip()})),
-]
-
-
 def _instant(conv: str, said: str) -> str | None:
-    from openjarvis.server.lumi_live_tools import match_intent, run_intent
-    intent = match_intent(said)
-    if intent is not None:
-        return run_intent(intent, said)
-    text = _FILLER.sub("", said.strip())
-    for pat, act in _INSTANT:
-        m = pat.fullmatch(text)
-        if not m:
-            continue
-        out = act(m)
-        if isinstance(out, str):
-            return out
-        name, args = out
-        if name == "open_app":
-            from openjarvis.server import pc_control
+    from openjarvis.server.lumi_router import classify, run_readonly
 
-            key = args["name"].lower()
-            # Only well-known apps; anything else ("open wikipedia and press F12") needs the model.
-            if key not in pc_control._ALIASES and key not in pc_control._start_menu_shortcuts():
-                return None
-        result = _run_tool(conv, name, args, said)
-        return _FINAL.pop(conv, result)  # read_screen's private answer
-    return None
+    route = classify(said, allow_hud_actions=True)
+    if route.kind == "agent":
+        return None
+    if route.kind != "hud_tool":
+        return run_readonly(route, said)
+    name, args = route.name, route.args
+    if name == "open_app":
+        from openjarvis.server import pc_control
+
+        key = args["name"].lower()
+        # Only well-known apps; preserve the existing Start Menu lookup.
+        if key not in pc_control._ALIASES and key not in pc_control._start_menu_shortcuts():
+            return None
+    logger.info("Lumi routing: hud_tool/%s", name)
+    result = _run_tool(conv, name, args, said)
+    if conv in _DRAFTS:
+        return _announce(_DRAFTS[conv])
+    return _FINAL.pop(conv, result)
 
 
 def reply_stream(conv: str, messages: list[dict[str, Any]]):

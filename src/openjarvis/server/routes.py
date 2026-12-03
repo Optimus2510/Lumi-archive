@@ -167,10 +167,10 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     # The same-origin desktop UI explicitly opts into the narrow, read-only
     # Jarvis fast path. API clients and configured agent/tool paths stay intact.
     if request_body.lumi_desktop_intent and not request_body.tools and request_body.messages:
-        from openjarvis.server.lumi_live_tools import match_intent, run_intent
+        from openjarvis.server.lumi_router import classify, run_readonly
         last = request_body.messages[-1]
-        intent = match_intent(last.content) if last.role == "user" else None
-        if intent is not None:
+        route = classify(last.content) if last.role == "user" else None
+        if route is not None and route.kind != "agent":
             from openjarvis.server.jarvis_brain import _check
             _check(request, json_body=True)
             if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
@@ -182,14 +182,14 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     first = ChatCompletionChunk(id=chunk_id, model=model,
                         choices=[StreamChoice(delta=DeltaMessage(role="assistant"))])
                     yield f"data: {first.model_dump_json()}\n\n"
-                    text = await asyncio.to_thread(run_intent, intent, last.content)
+                    text = await asyncio.to_thread(run_readonly, route, last.content)
                     for delta, finish in [(DeltaMessage(content=text), None), (DeltaMessage(), "stop")]:
                         chunk = ChatCompletionChunk(id=chunk_id, model=model,
                             choices=[StreamChoice(delta=delta, finish_reason=finish)])
                         yield f"data: {chunk.model_dump_json()}\n\n"
                     yield "data: [DONE]\n\n"
                 return StreamingResponse(local_chunks(), media_type="text/event-stream")
-            text = await asyncio.to_thread(run_intent, intent, last.content)
+            text = await asyncio.to_thread(run_readonly, route, last.content)
             return ChatCompletionResponse(model=model, choices=[Choice(message=ChoiceMessage(content=text))])
     use_server_agent = (
         agent is not None
