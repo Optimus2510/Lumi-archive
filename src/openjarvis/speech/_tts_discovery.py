@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Priority order: local first, then cloud.
-TTS_BACKEND_ORDER = ("kokoro", "openai_tts", "cartesia", "elevenlabs")
+# Lumi: local AI only, including explicitly configured preferences.
+TTS_BACKEND_ORDER = ("kokoro",)
 
 # Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
 # only to ``speech.tts_backend``; if synthesis falls back to another backend we
@@ -51,14 +51,16 @@ def get_tts_backend(
 
     seen = attempted if attempted is not None else set()
 
-    for key in dict.fromkeys((preferred, *TTS_BACKEND_ORDER)):
+    for key in TTS_BACKEND_ORDER:
         if not key or key in seen:
             continue
         seen.add(key)
         if not TTSRegistry.contains(key):
             continue
         try:
-            candidate = TTSRegistry.get(key)()
+            from openjarvis.ultron_voice import local_backend
+
+            candidate = local_backend()
             if candidate.health():
                 return candidate
         except Exception:

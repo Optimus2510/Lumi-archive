@@ -71,6 +71,7 @@ class AsyncHTTPEngineMixin:
             timeout=self._timeout,
             headers=getattr(self, "_headers", None),
             transport=self._async_transport,
+            trust_env=self.engine_id != "ollama",
         )
 
     def _get_async_client(self) -> httpx.AsyncClient:

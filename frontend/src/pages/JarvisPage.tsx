@@ -46,7 +46,7 @@ type Settings = {
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
   rate: number;
-  model: 'jarvis-free' | 'qwen3.5:2b';
+  model: 'qwen3.5:9b-q4_K_M';
   replyStyle: 'short' | 'detailed';
   callMe: string;
   creator: string; // used only on this PC, never sent to the cloud model
@@ -58,13 +58,13 @@ type Settings = {
 
 const DEFAULTS: Settings = {
   accent: 'ultron',
-  ears: 'browser',
+  ears: 'whisper',
   lang: 'en-IN',
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
   rate: 1.05,
-  model: 'jarvis-free',
+  model: 'qwen3.5:9b-q4_K_M',
   replyStyle: 'short',
   callMe: 'sir',
   creator: '',
@@ -74,7 +74,7 @@ const DEFAULTS: Settings = {
   bargeIn: true,
 };
 
-const LOCAL_MODEL = 'qwen3.5:2b';
+const LOCAL_MODEL = 'qwen3.5:9b-q4_K_M';
 const ONSET_MS = 120;
 const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
@@ -88,8 +88,8 @@ function loadSettings(): Settings {
   try {
     const saved = JSON.parse(localStorage.getItem('jarvis.settings') || '{}');
     // Jarvis -> Ultron: move old saved settings onto Ultron's voice and colour once.
-    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, engine: 'ultron', accent: 'ultron' });
-    return { ...DEFAULTS, ...saved };
+    if (saved.ultron !== 2) Object.assign(saved, { ultron: 2, accent: 'ultron' });
+    return { ...DEFAULTS, ...saved, model: LOCAL_MODEL, ears: 'whisper', engine: saved.engine === 'kokoro' ? 'kokoro' : 'ultron' };
   } catch {
     return DEFAULTS;
   }
@@ -134,47 +134,12 @@ function cleanForSpeech(text: string, creator = ''): string {
     .trim();
 }
 
-/** Yields content deltas (and the serving model) from an OpenAI-style SSE stream. */
-async function* streamTokens(url: string, body: object, signal: AbortSignal, headers: HeadersInit = {}) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify({ ...body, stream: true }),
-    signal,
-  });
-  if (!res.ok || !res.body) throw new Error(`${url} → ${res.status}`);
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split('\n');
-    buf = lines.pop() || '';
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
-      const data = line.slice(6).trim();
-      if (data === '[DONE]') return;
-      try {
-        const j = JSON.parse(data);
-        if (j.error) throw new Error(j.error.message || 'stream error');
-        const delta = j.choices?.[0]?.delta?.content;
-        if (delta) yield { delta: delta as string, model: (j.model as string) || '' };
-      } catch (e) {
-        if (e instanceof SyntaxError) continue;
-        throw e;
-      }
-    }
-  }
-}
-
 /** Ultron's voice from the local server (deep neural voice + metallic effect). */
-async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+async function ultronSpeech(text: string, voiceId: string, speed: number, signal?: AbortSignal): Promise<Blob> {
   const r = await fetch('/v1/jarvis/speak', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text: text.slice(0, 1500) }),
+    body: JSON.stringify({ text: text.slice(0, 1500), voice_id: voiceId, speed }),
     signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
@@ -275,7 +240,7 @@ export function JarvisPage() {
 
   const update = (patch: Partial<Settings>) =>
     setSettings((s) => {
-      const next = { ...s, ...patch };
+      const next: Settings = { ...s, ...patch, ears: 'whisper', engine: (patch.engine ?? s.engine) === 'kokoro' ? 'kokoro' : 'ultron' };
       try {
         localStorage.setItem('jarvis.settings', JSON.stringify(next));
       } catch {
@@ -452,6 +417,7 @@ export function JarvisPage() {
   const playKokoro = useCallback(async (blob: Blob, runId: number) => {
     const ctx = ctxRef.current ?? new AudioContext();
     ctxRef.current = ctx;
+    if (ctx.state === 'suspended') await ctx.resume();
     if (!outAnalyserRef.current) {
       const out = ctx.createAnalyser();
       out.fftSize = 1024;
@@ -470,21 +436,6 @@ export function JarvisPage() {
     });
     sourceRef.current = null;
   }, []);
-
-  const playBrowser = useCallback(
-    (text: string, runId: number) =>
-      new Promise<void>((resolve) => {
-        if (runId !== runIdRef.current) return resolve();
-        const u = new SpeechSynthesisUtterance(text);
-        const s = settingsRef.current;
-        const v = pickBrowserVoice(s.browserVoice);
-        if (v) u.voice = v;
-        u.rate = s.rate;
-        u.onend = u.onerror = () => resolve();
-        speechSynthesis.speak(u);
-      }),
-    [],
-  );
 
   const interrupt = useCallback(() => {
     runIdRef.current++;
@@ -526,36 +477,26 @@ export function JarvisPage() {
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
         if (!/[a-z0-9]/i.test(clean)) return;
-        const audio =
-          s.engine === 'kokoro'
-            ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
-            : s.engine === 'ultron'
-              ? ultronSpeech(clean, abort.signal).catch(() => null)
-              : null;
+        const audio = (s.engine === 'kokoro'
+          ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal })
+          : ultronSpeech(clean, s.kokoroVoice, s.rate, abort.signal)).catch((error) => {
+            if (runId === runIdRef.current) say({ role: 'system', text: `Local voice failed: ${error.message}` });
+            return null;
+          });
         playing = playing.then(async () => {
           if (runId !== runIdRef.current) return;
           const blob = await audio;
-          if (runId !== runIdRef.current) return;
+          if (runId !== runIdRef.current || !blob) return;
           if (phaseRef.current !== 'speaking') {
             setStats((st) => ({ ...st, firstWord: performance.now() - t0 }));
             go('speaking');
           }
-          if (s.engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
+          try { await playKokoro(blob, runId); }
+          catch (error) {
+            if (runId === runIdRef.current) say({ role: 'system', text: `Audio playback failed: ${String(error)}` });
+          }
         });
       };
-
-      const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
-      const routes: Array<[string, object, HeadersInit]> =
-        s.model === LOCAL_MODEL
-          ? [['/v1/chat/completions', body, authHeaders()]]
-          : [
-              // reasoning_effort none: Nemotron otherwise "thinks" silently first
-              // (~1.7s vs 0.6s to first word); every combo model accepts it.
-              ['/omni/v1/chat/completions', { ...body, reasoning_effort: 'none' }, {}],
-              // ponytail: local fallback only if the cloud fails before the first token.
-              ['/v1/chat/completions', { ...body, model: LOCAL_MODEL }, authHeaders()],
-            ];
 
       let full = '';
       let pending = '';
@@ -573,47 +514,31 @@ export function JarvisPage() {
           pending = pending.slice(m[0].length);
         }
       };
-      // The brain adds live data, Gmail, PC control, memory and reminders,
-      // streamed so speech starts on the first sentence. If it fails before
-      // answering, we fall back to plain streaming chat below.
-      if (s.model !== LOCAL_MODEL) {
-        try {
-          const r = await fetch('/v1/jarvis/reply/stream', {
-            method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ conversation_id: 'voice', messages }),
-            signal: abort.signal,
-          });
-          if (!r.ok || !r.body) throw new Error(`brain ${r.status}`);
-          setStats((st) => ({ ...st, served: 'Jarvis brain · cloud + live data' }));
-          const reader = r.body.getReader();
-          const dec = new TextDecoder();
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            feed(dec.decode(value, { stream: true }));
-          }
-        } catch {
-          if (runId !== runIdRef.current) return;
+      // All requests use the local tool-enabled brain, even in local mode.
+      try {
+        const r = await fetch('/v1/jarvis/reply/stream', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ conversation_id: 'voice', messages }),
+          signal: abort.signal,
+        });
+        if (!r.ok || !r.body) throw new Error(`brain ${r.status}`);
+        setStats((st) => ({ ...st, served: `Local · ${LOCAL_MODEL}` }));
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          feed(dec.decode(value, { stream: true }));
         }
-      }
-      for (const [url, req, headers] of full ? [] : routes) {
-        try {
-          for await (const { delta, model } of streamTokens(url, req, abort.signal, headers)) {
-            if (!full) setStats((st) => ({ ...st, served: model || (req as { model: string }).model }));
-            feed(delta);
-          }
-          break;
-        } catch (e) {
-          if (runId !== runIdRef.current) return;
-          if (full) break; // never splice a reply from two models
-          // Insert the notice above the (still empty) reply line that deltas fill.
-          const note: Line = { role: 'system', text: `Cloud unavailable, using local model (${(e as Error).message}).` };
-          setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
-        }
+        const tail = dec.decode();
+        if (tail) feed(tail);
+      } catch (e) {
+        if (runId !== runIdRef.current) return;
+        say({ role: 'system', text: `Local assistant failed: ${(e as Error).message}. Check Ollama and server logs.` });
       }
       if (!full && runId === runIdRef.current) {
-        setLog((l) => [...l.slice(0, -1), { role: 'system', text: 'No model answered. Check OmniRoute and Ollama.' }]);
+        say({ role: 'system', text: 'No local model answered. Check Ollama.' });
       }
       speak(pending);
       await playing;
@@ -627,7 +552,7 @@ export function JarvisPage() {
       abortRef.current = null;
       resume();
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [go, playKokoro, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -641,18 +566,19 @@ export function JarvisPage() {
       go('speaking');
       for (const part of shown.match(/[^.!?…]+[.!?…]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part)
-            : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
-          if (blob) await playKokoro(blob, runId);
-          else await playBrowser(part, runId);
-        } else await playBrowser(part, runId);
+        try {
+          const blob = await (s.engine === 'kokoro'
+            ? synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })
+            : ultronSpeech(part, s.kokoroVoice, s.rate));
+          if (runId === runIdRef.current) await playKokoro(blob, runId);
+        } catch (error) {
+          if (runId === runIdRef.current) say({ role: 'system', text: `Local voice failed: ${String(error)}` });
+        }
       }
       spokeAtRef.current = Date.now();
       if (runId === runIdRef.current) resume();
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [go, playKokoro, resume, say],
   );
 
   // Reminders and the morning brief. While this page is listening it speaks
@@ -778,6 +704,10 @@ export function JarvisPage() {
     const t = draft.trim();
     if (!t) return;
     setDraft('');
+    // Unlock the audio context inside the actual user gesture.
+    const ctx = ctxRef.current ?? new AudioContext();
+    ctxRef.current = ctx;
+    void ctx.resume().catch((error) => say({ role: 'system', text: `Audio unavailable: ${String(error)}` }));
     interrupt();
     void stopRecorder();
     void respond(t);
@@ -982,7 +912,7 @@ export function JarvisPage() {
           <h2>System</h2>
           <dl>
             <dt>Brain</dt>
-            <dd>{settings.model === 'jarvis-free' ? 'Cloud · auto-fallback' : 'Local only'}</dd>
+            <dd>Local · Qwen 3.5 9B</dd>
             <dt>Answered by</dt>
             <dd title={stats.served}>{stats.served}</dd>
             <dt>First word</dt>
@@ -1098,15 +1028,13 @@ export function JarvisPage() {
             <label>
               Brain
               <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                <option value="jarvis-free">Cloud first (fast, free, auto-fallback)</option>
-                <option value="qwen3.5:2b">Local only (private, slower)</option>
+                <option value={LOCAL_MODEL}>Qwen 3.5 9B (local)</option>
               </select>
             </label>
 
             <label>
               Speech recognition
               <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
                 <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
               </select>
             </label>
@@ -1124,9 +1052,8 @@ export function JarvisPage() {
             <label>
               Voice engine
               <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                <option value="ultron">Ultron (deep, metallic)</option>
-                <option value="browser">Instant (browser neural voices)</option>
-                <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+                <option value="ultron">Ultron (local Kokoro, metallic)</option>
+                <option value="kokoro">Kokoro (local, clean)</option>
               </select>
             </label>
 

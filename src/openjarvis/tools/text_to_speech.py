@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from openjarvis.core.registry import ToolRegistry, TTSRegistry
+from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import ToolResult
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
@@ -18,7 +18,7 @@ class TextToSpeechTool(BaseTool):
     """Synthesize text into spoken audio using a TTS backend."""
 
     tool_id = "text_to_speech"
-    is_local = False
+    is_local = True
 
     @property
     def spec(self) -> ToolSpec:
@@ -42,7 +42,7 @@ class TextToSpeechTool(BaseTool):
                     "backend": {
                         "type": "string",
                         "description": (
-                            "TTS backend (cartesia, elevenlabs, kokoro, openai_tts)."
+                            "Local TTS backend (kokoro)."
                         ),
                     },
                     "output_dir": {
@@ -78,7 +78,7 @@ class TextToSpeechTool(BaseTool):
                     voice_id = getattr(speech, "voice_id", "") or ""
             except Exception:
                 pass
-        backend_key = backend_key or "cartesia"
+        backend_key = backend_key or "kokoro"
         _ALIASES = {"openai": "openai_tts"}
         backend_key = _ALIASES.get(backend_key, backend_key)
         output_dir = params.get("output_dir", "")
@@ -95,15 +95,11 @@ class TextToSpeechTool(BaseTool):
                 success=False,
             )
 
-        if not TTSRegistry.contains(backend_key):
-            return ToolResult(
-                tool_name="text_to_speech",
-                content=f"TTS backend '{backend_key}' not available.",
-                success=False,
-            )
+        if backend_key != "kokoro":
+            return ToolResult(tool_name="text_to_speech", content="Cloud TTS is disabled in Lumi; use kokoro.", success=False)
+        from openjarvis.ultron_voice import local_backend
 
-        backend_cls = TTSRegistry.get(backend_key)
-        backend = backend_cls()
+        backend = local_backend()
 
         # Only forward parameters the caller (or config) actually set. Passing
         # voice_id="" or speed=1.0 unconditionally overrides each backend's own

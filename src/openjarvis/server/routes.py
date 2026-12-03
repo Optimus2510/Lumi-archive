@@ -161,6 +161,36 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
+    from openjarvis.lumi_local import MODEL
+    if model != MODEL:
+        raise HTTPException(status_code=400, detail=f"Lumi only supports {MODEL}")
+    # The same-origin desktop UI explicitly opts into the narrow, read-only
+    # Jarvis fast path. API clients and configured agent/tool paths stay intact.
+    if request_body.lumi_desktop_intent and not request_body.tools and request_body.messages:
+        from openjarvis.server.lumi_live_tools import match_intent, run_intent
+        last = request_body.messages[-1]
+        intent = match_intent(last.content) if last.role == "user" else None
+        if intent is not None:
+            from openjarvis.server.jarvis_brain import _check
+            _check(request, json_body=True)
+            if (not request.client or request.client.host not in {"127.0.0.1", "::1"}
+                    or request.headers.get("origin") != str(request.base_url).rstrip("/")):
+                raise HTTPException(status_code=403, detail="Desktop tools require a same-origin local client")
+            if request_body.stream:
+                async def local_chunks():
+                    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+                    first = ChatCompletionChunk(id=chunk_id, model=model,
+                        choices=[StreamChoice(delta=DeltaMessage(role="assistant"))])
+                    yield f"data: {first.model_dump_json()}\n\n"
+                    text = await asyncio.to_thread(run_intent, intent, last.content)
+                    for delta, finish in [(DeltaMessage(content=text), None), (DeltaMessage(), "stop")]:
+                        chunk = ChatCompletionChunk(id=chunk_id, model=model,
+                            choices=[StreamChoice(delta=delta, finish_reason=finish)])
+                        yield f"data: {chunk.model_dump_json()}\n\n"
+                    yield "data: [DONE]\n\n"
+                return StreamingResponse(local_chunks(), media_type="text/event-stream")
+            text = await asyncio.to_thread(run_intent, intent, last.content)
+            return ChatCompletionResponse(model=model, choices=[Choice(message=ChoiceMessage(content=text))])
     use_server_agent = (
         agent is not None
         and not request_body.tools
@@ -1291,79 +1321,7 @@ async def reload_cloud_engine(request: Request):
     Called by the desktop app immediately after the user saves a cloud API
     key so that cloud models become available without a full app restart.
     """
-    import os
-
-    submitted_keys: dict[str, str] | None = None
-    try:
-        body = await request.json()
-        raw_keys = body.get("keys") if isinstance(body, dict) else None
-        if isinstance(raw_keys, dict):
-            submitted_keys = {
-                str(k): str(v)
-                for k, v in raw_keys.items()
-                if str(k).endswith("_API_KEY")
-            }
-    except Exception:
-        submitted_keys = None
-
-    if submitted_keys is not None:
-        for key, value in submitted_keys.items():
-            if value:
-                os.environ[key] = value
-            else:
-                os.environ.pop(key, None)
-    else:
-        # Compatibility fallback for non-desktop/manual configurations.
-        keys_path = get_config_dir() / "cloud-keys.env"
-        if keys_path.exists():
-            for raw_line in keys_path.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    val = v.strip()
-                    if (val.startswith('"') and val.endswith('"')) or (
-                        val.startswith("'") and val.endswith("'")
-                    ):
-                        if len(val) >= 2:
-                            val = val[1:-1]
-                    os.environ[k.strip()] = val
-
-    # Try to build a fresh CloudEngine.
-    try:
-        from openjarvis.engine.cloud import CloudEngine
-        from openjarvis.engine.multi import MultiEngine
-
-        cloud = CloudEngine()
-        if not cloud.health():
-            return {
-                "status": "no_cloud",
-                "message": "No cloud models available (check API keys)",
-            }
-    except Exception as exc:
-        return {"status": "error", "message": str(exc)}
-
-    # Locate the innermost engine, working through InstrumentedEngine layers.
-    outer = request.app.state.engine
-    inner = getattr(outer, "_inner", outer)
-
-    if isinstance(inner, MultiEngine):
-        # Replace or insert the cloud entry in the existing MultiEngine.
-        new_engines = [(k, e) for k, e in inner._engines if k != "cloud"]
-        new_engines.append(("cloud", cloud))
-        inner._engines = new_engines
-        inner._refresh_map()
-    else:
-        # Wrap the existing engine (which may be security-wrapped) with a new
-        # MultiEngine that includes the cloud engine.
-        engine_name = getattr(request.app.state, "engine_name", "local")
-        new_multi = MultiEngine([(engine_name, inner), ("cloud", cloud)])
-        if hasattr(outer, "_inner"):
-            outer._inner = new_multi
-        else:
-            request.app.state.engine = new_multi
-        request.app.state.engine_name = "multi"
-
-    return {"status": "ok", "message": "Cloud engine reloaded"}
+    raise HTTPException(status_code=403, detail="Cloud AI inference is disabled in Lumi")
 
 
 @router.get("/v1/savings")

@@ -78,9 +78,9 @@ def _default_num_ctx() -> int:
     typical consumer GPU.
     """
     try:
-        return int(os.environ.get("JARVIS_NUM_CTX", "16384"))
+        return int(os.environ.get("JARVIS_NUM_CTX", "8192"))
     except ValueError:
-        return 16384
+        return 8192
 
 
 def _ollama_request_options(
@@ -129,11 +129,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         *,
         timeout: float = 1800.0,
     ) -> None:
-        # Priority: explicit host (from config.toml) > OLLAMA_HOST env var > default
-        if host is None:
-            env_host = os.environ.get("OLLAMA_HOST")
-            host = env_host or self._DEFAULT_HOST
-        self._host = host.rstrip("/")
+        from openjarvis.lumi_local import HOST
+        self._host = HOST
         # Used by the shared async streaming plumbing (AsyncHTTPEngineMixin) so a
         # wedged token read is bounded by ``timeout`` instead of hanging the
         # single event loop for the httpx default.
@@ -142,7 +139,7 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         # the async stream path with no real Ollama server. ``None`` in production so
         # httpx uses its default networking.
         self._async_transport: httpx.AsyncBaseTransport | None = None
-        self._client = httpx.Client(base_url=self._host, timeout=timeout)
+        self._client = httpx.Client(base_url=self._host, timeout=timeout, trust_env=False)
         # Last stream usage — captured from Ollama's final chunk
         self._last_stream_usage: Dict[str, int] = {}
 
@@ -155,6 +152,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        from openjarvis.lumi_local import require_model
+        require_model(model)
         msg_dicts = messages_to_dicts(messages)
         # Ollama expects tool_call arguments as dicts, not JSON strings
         for md in msg_dicts:
@@ -288,6 +287,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         max_tokens: int = 1024,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
+        from openjarvis.lumi_local import require_model
+        require_model(model)
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages_to_dicts(messages),
@@ -376,6 +377,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         response. Falls back to a tools-less retry on 400 (mirrors
         ``generate()``'s behaviour for models that don't support tools).
         """
+        from openjarvis.lumi_local import require_model
+        require_model(model)
         msg_dicts = messages_to_dicts(messages)
         for md in msg_dicts:
             for tc in md.get("tool_calls", []):
@@ -544,7 +547,8 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
             )
             return []
         data = resp.json()
-        return [m["name"] for m in data.get("models", [])]
+        from openjarvis.lumi_local import MODEL
+        return [m["name"] for m in data.get("models", []) if m["name"] == MODEL]
 
     def health(self) -> bool:
         try:

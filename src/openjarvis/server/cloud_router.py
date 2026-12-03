@@ -312,7 +312,8 @@ async def _stream_google(
 
 
 def _ollama_host() -> str:
-    return os.environ.get("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    from openjarvis.lumi_local import HOST
+    return HOST
 
 
 async def stream_local(
@@ -322,6 +323,8 @@ async def stream_local(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """Stream tokens directly from Ollama, bypassing the engine system."""
+    from openjarvis.lumi_local import require_model, context_length
+    require_model(model)
     payload = {
         "model": model,
         "messages": _to_openai_msgs(messages),
@@ -332,10 +335,11 @@ async def stream_local(
         "options": {
             "temperature": temperature,
             "num_predict": max_tokens,
+            "num_ctx": context_length(),
         },
     }
     host = _ollama_host()
-    async with httpx.AsyncClient(timeout=300) as client:
+    async with httpx.AsyncClient(timeout=300, trust_env=False) as client:
         async with client.stream("POST", f"{host}/api/chat", json=payload) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
@@ -356,7 +360,7 @@ async def list_local_models() -> list[str]:
     """Return Ollama model names directly from the Ollama API."""
     host = _ollama_host()
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
             resp = await client.get(f"{host}/api/tags")
             resp.raise_for_status()
             data = resp.json()
@@ -377,6 +381,7 @@ async def stream_cloud(
     max_tokens: int = 1024,
 ) -> AsyncIterator[str]:
     """Stream tokens from a cloud provider for the given model."""
+    raise RuntimeError("Cloud AI inference is disabled in Lumi")
     provider = get_provider(model)
 
     if provider == "openai":

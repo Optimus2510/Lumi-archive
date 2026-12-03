@@ -712,7 +712,26 @@ class WebSearchTool(BaseTool):
                     success=False,
                 )
 
-        max_results = params.get("max_results", self._max_results)
+        return self.search_only(query, params.get("max_results", self._max_results))
+
+    def search_only(self, query: str, max_results: int = 5) -> ToolResult:
+        """Search fixed providers without interpreting query text as a URL to fetch."""
+        import re
+        from openjarvis.server.lumi_live_tools import news_rss
+
+        result = self._search_providers(query, max_results)
+        if (not result.success or result.content == "No results found.") and re.search(r"\b(news|headlines)\b", query, re.I):
+            try:
+                rss = news_rss(query, max_results)
+                if rss:
+                    return ToolResult(tool_name="web_search", content=rss, success=True,
+                                      metadata={"engine": "google_news_rss", "degraded": True,
+                                                "fallback_from": result.metadata.get("engine", "search")})
+            except Exception as exc:
+                logger.warning("News RSS fallback failed: %s", type(exc).__name__)
+        return result
+
+    def _search_providers(self, query: str, max_results: int) -> ToolResult:
         engine = self._resolve_engine()
 
         if engine == "duckduckgo":

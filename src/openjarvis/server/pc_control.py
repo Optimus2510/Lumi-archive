@@ -36,6 +36,10 @@ TOOLS = [
         ),
         "parameters": {"type": "object", "properties": {"url_or_search": {"type": "string"}}, "required": ["url_or_search"]}}},
     {"type": "function", "function": {
+        "name": "hardware_info",
+        "description": "Read actual CPU and GPU model names, core counts, installed RAM and NVIDIA VRAM; not usage percentages.",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "system_status",
         "description": "Current CPU, RAM and disk usage plus the apps using the most memory/CPU.",
         "parameters": {"type": "object", "properties": {}}}},
@@ -196,6 +200,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             return f"Opened {host}."
         # Not named by the user: could be injected (data exfiltration via URL).
         return {"confirm": f"I'd like to open {host}. Say yes to open it, or cancel.", "action": "open_url", "args": {"url": url}}
+
+    if name == "hardware_info":
+        from openjarvis.server.lumi_live_tools import hardware_info
+        return hardware_info()
 
     if name == "system_status":
         disk = shutil.disk_usage("C:\\")
